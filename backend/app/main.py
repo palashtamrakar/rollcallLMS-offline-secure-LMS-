@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from fastapi.staticfiles import StaticFiles
 
-from .db import BASE_DIR, PRESENTATIONS_DIR, UPLOAD_DIR, init_db
+from .db import BASE_DIR, CONTENT_DIR, LEGACY_PRESENTATIONS_DIR, init_db
 from .routers import auth, courses, enrollment, presentations, quizzes, results, videos
 
 
@@ -51,11 +51,19 @@ for r in routers:
     app.include_router(r, prefix="/api")
 
 # Mount static media, presentations, and assets directories for streaming and direct access
-app.mount("/media/presentations", StaticFiles(directory=str(PRESENTATIONS_DIR)), name="media_presentations")
-app.mount("/api/media/presentations", StaticFiles(directory=str(PRESENTATIONS_DIR)), name="api_media_presentations")
+app.mount(
+    "/media/presentations",
+    StaticFiles(directory=str(LEGACY_PRESENTATIONS_DIR)),
+    name="media_presentations",
+)
+app.mount(
+    "/api/media/presentations",
+    StaticFiles(directory=str(LEGACY_PRESENTATIONS_DIR)),
+    name="api_media_presentations",
+)
 
-app.mount("/media", StaticFiles(directory=str(UPLOAD_DIR)), name="media")
-app.mount("/api/media", StaticFiles(directory=str(UPLOAD_DIR)), name="api_media")
+app.mount("/media", StaticFiles(directory=str(CONTENT_DIR)), name="media")
+app.mount("/api/media", StaticFiles(directory=str(CONTENT_DIR)), name="api_media")
 
 ASSETS_DIR = BASE_DIR / "assets"
 if ASSETS_DIR.exists():

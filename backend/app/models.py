@@ -26,6 +26,8 @@ class Course(SQLModel, table=True):
     __tablename__ = "courses"
 
     id: str = Field(default_factory=lambda: generate_id("course"), primary_key=True)
+    subject: str = Field(default="General", index=True)
+    level: str = Field(default="General", index=True)
     title: str = Field(index=True)
     description: str = Field(default="")
     teacher_id: str = Field(foreign_key="users.id", index=True)

@@ -378,33 +378,39 @@ class QuizResponse(BaseSchema):
 class CourseCreateRequest(BaseSchema):
     title: str = Field(..., min_length=1)
     description: str = Field(default="")
+    subject: str = Field(default="General", min_length=1)
+    level: str = Field(default="General", min_length=1)
 
-    @field_validator("title")
+    @field_validator("title", "subject", "level")
     @classmethod
-    def strip_title(cls, v: str) -> str:
+    def strip_course_fields(cls, v: str) -> str:
         v = v.strip()
         if not v:
-            raise ValueError("Course title cannot be empty")
+            raise ValueError("Course title, subject, and level cannot be empty")
         return v
 
 
 class CourseUpdateRequest(BaseSchema):
     title: Optional[str] = None
     description: Optional[str] = None
+    subject: Optional[str] = None
+    level: Optional[str] = None
 
-    @field_validator("title")
+    @field_validator("title", "subject", "level")
     @classmethod
-    def strip_title(cls, v: Optional[str]) -> Optional[str]:
+    def strip_course_fields(cls, v: Optional[str]) -> Optional[str]:
         if v is not None:
             v = v.strip()
             if not v:
-                raise ValueError("Course title cannot be empty")
+                raise ValueError("Course title, subject, and level cannot be empty")
         return v
 
 
 class CourseSummaryResponse(BaseSchema):
     id: str
     title: str
+    subject: str = "General"
+    level: str = "General"
     description: str = ""
     teacher_id: str
     video_count: int = 0
@@ -452,6 +458,8 @@ class CourseSummaryResponse(BaseSchema):
 class CourseDetailResponse(BaseSchema):
     id: str
     title: str
+    subject: str = "General"
+    level: str = "General"
     description: str = ""
     teacher_id: str
     video_count: int = 0

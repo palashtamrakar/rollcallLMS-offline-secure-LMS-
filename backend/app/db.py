@@ -3,6 +3,7 @@ from pathlib import Path
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from sqlmodel import Session, SQLModel, create_engine
+from backend.storage_bootstrap import MARKER_CONTENT, MARKER_NAME, find_data_dirs
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 data_dir = os.getenv("PENDRIVE_DATA_DIR")
@@ -10,10 +11,16 @@ if not data_dir:
     raise RuntimeError("Storage was not selected. Start Roll Call with start.sh, start.command, or start.bat.")
 
 PENDRIVE_DATA_DIR = Path(data_dir).resolve()
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    f"sqlite:///{(PENDRIVE_DATA_DIR / 'roll_call.db').as_posix()}",
-)
+try:
+    marker_content = (PENDRIVE_DATA_DIR / MARKER_NAME).read_text(encoding="utf-8")
+except OSError as error:
+    raise RuntimeError(f"Pendrive storage marker is missing: {PENDRIVE_DATA_DIR}") from error
+if marker_content != MARKER_CONTENT:
+    raise RuntimeError(f"Pendrive storage marker is invalid: {PENDRIVE_DATA_DIR}")
+if os.getenv("ROLLCALL_TEST_STORAGE") != "1" and PENDRIVE_DATA_DIR not in find_data_dirs():
+    raise RuntimeError(f"Selected data directory is not on a mounted pendrive: {PENDRIVE_DATA_DIR}")
+
+DATABASE_URL = f"sqlite:///{(PENDRIVE_DATA_DIR / 'roll_call.db').as_posix()}"
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 
@@ -23,13 +30,15 @@ engine = create_engine(
     echo=False,
 )
 
-UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", str(PENDRIVE_DATA_DIR / "uploads" / "videos")))
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
-PRESENTATIONS_DIR = Path(
-    os.getenv("PRESENTATIONS_DIR", str(PENDRIVE_DATA_DIR / "uploads" / "presentations"))
-)
-PRESENTATIONS_DIR.mkdir(parents=True, exist_ok=True)
+CONTENT_DIR = PENDRIVE_DATA_DIR / "subjects"
+UPLOAD_DIR = CONTENT_DIR
+PRESENTATIONS_DIR = CONTENT_DIR
+LEGACY_UPLOAD_DIR = PENDRIVE_DATA_DIR / "uploads" / "videos"
+LEGACY_PRESENTATIONS_DIR = PENDRIVE_DATA_DIR / "uploads" / "presentations"
+for directory in (CONTENT_DIR, LEGACY_UPLOAD_DIR, LEGACY_PRESENTATIONS_DIR):
+    directory.mkdir(parents=True, exist_ok=True)
+    if not directory.resolve().is_relative_to(PENDRIVE_DATA_DIR):
+        raise RuntimeError(f"Storage directory resolves outside pendrive: {directory}")
 
 
 @event.listens_for(Engine, "connect")
@@ -43,6 +52,25 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
 def migrate_sqlite_schema() -> None:
     """Safely migrate existing sqlite database to include new video/presentation columns and tables."""
     with engine.begin() as conn:
+        course_tables = conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table' AND name='courses';")
+        ).fetchall()
+        if course_tables:
+            course_columns = {
+                column[1]
+                for column in conn.execute(text("PRAGMA table_info(courses);")).fetchall()
+            }
+            if "subject" not in course_columns:
+                conn.execute(
+                    text("ALTER TABLE courses ADD COLUMN subject VARCHAR NOT NULL DEFAULT 'General';")
+                )
+            if "level" not in course_columns:
+                conn.execute(
+                    text("ALTER TABLE courses ADD COLUMN level VARCHAR NOT NULL DEFAULT 'General';")
+                )
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_courses_subject ON courses (subject);"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_courses_level ON courses (level);"))
+
         tables = conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='videos';")).fetchall()
         if tables:
             columns_info = conn.execute(text("PRAGMA table_info(videos);")).fetchall()

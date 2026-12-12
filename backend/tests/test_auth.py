@@ -1,4 +1,7 @@
 from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from backend.app.models import User
 
 
 def test_login_creates_new_user(client: TestClient):
@@ -54,3 +57,27 @@ def test_auth_me_endpoint(client: TestClient, teacher_user):
     assert res_auth.status_code == 200
     assert res_auth.json()["id"] == teacher_user.id
     assert res_auth.json()["name"] == teacher_user.name
+
+
+def test_list_personas_returns_existing_users(client: TestClient, teacher_user, student_user):
+    response = client.get("/auth/personas")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"id": student_user.id, "name": student_user.name, "role": student_user.role},
+        {"id": teacher_user.id, "name": teacher_user.name, "role": teacher_user.role},
+    ]
+
+
+def test_select_persona_returns_existing_user_without_creating_another(client: TestClient, teacher_user, session):
+    response = client.post(f"/auth/personas/{teacher_user.id}/select")
+
+    assert response.status_code == 200
+    assert response.json()["id"] == teacher_user.id
+    assert len(session.exec(select(User)).all()) == 1
+
+
+def test_select_unknown_persona_returns_not_found(client: TestClient):
+    response = client.post("/auth/personas/teacher-unknown/select")
+
+    assert response.status_code == 404

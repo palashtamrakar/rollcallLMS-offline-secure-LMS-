@@ -8,10 +8,16 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from fastapi.responses import FileResponse
 from sqlmodel import Session
 
-from ..db import PRESENTATIONS_DIR, get_session
+from ..db import LEGACY_PRESENTATIONS_DIR, get_session
 from ..dependencies import require_teacher
 from ..models import Course, Presentation, User, generate_id
 from ..pptx_parser import normalize_slide_embed_url, parse_pptx_file
+from ..storage import (
+    ensure_module_directories,
+    module_storage_relative_path,
+    module_storage_dir,
+    resolve_media_path,
+)
 from ..schemas import (
     PresentationCreateRequest,
     PresentationResponse,
@@ -134,7 +140,9 @@ async def upload_presentation(
     pres_id = generate_id("pres")
     ext = raw_ext if raw_ext in ALLOWED_PPT_EXTS else ".pptx"
     stored_filename = f"{pres_id}{ext}"
-    dest_path = PRESENTATIONS_DIR / stored_filename
+    module_dir = ensure_module_directories(course.subject, course.level, course.id, course.title)
+    presentation_dir = module_dir / "presentations"
+    dest_path = presentation_dir / stored_filename
 
     # Save presentation file to uploads directory
     file_size = 0
@@ -168,8 +176,11 @@ async def upload_presentation(
             parsed_data = parse_pptx_file(
                 file_path=dest_path,
                 pres_id=pres_id,
-                images_base_dir=PRESENTATIONS_DIR,
-                media_url_prefix="/media/presentations",
+                images_base_dir=presentation_dir,
+                media_url_prefix=(
+                    f"/media/{module_storage_relative_path(course.subject, course.level, course.id, course.title)}"
+                    "/presentations"
+                ),
             )
             slides_list = parsed_data.get("slides", [])
             slide_count = parsed_data.get("slide_count", len(slides_list))
@@ -216,15 +227,21 @@ async def upload_presentation(
         presentation_type="local",
         embed_url=None,
         file_name=stored_filename,
-        file_path=stored_filename,
+        file_path=f"presentations/{stored_filename}",
         content_type=content_type,
         file_size=file_size,
         slide_count=slide_count,
         slides_json=json.dumps(slides_list),
     )
-    session.add(presentation)
-    session.commit()
-    session.refresh(presentation)
+    try:
+        session.add(presentation)
+        session.commit()
+        session.refresh(presentation)
+    except Exception:
+        session.rollback()
+        shutil.rmtree(presentation_dir / pres_id, ignore_errors=True)
+        dest_path.unlink(missing_ok=True)
+        raise
     return build_presentation_response(presentation)
 
 
@@ -287,7 +304,21 @@ def download_presentation(
             detail="This presentation is an external embed link, not a local file",
         )
 
-    file_path = PRESENTATIONS_DIR / (presentation.file_name or "")
+    course = session.get(Course, presentation.course_id)
+    if not course:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found")
+    try:
+        file_path = resolve_media_path(
+            course.subject,
+            course.level,
+            course.id,
+            course.title,
+            presentation.file_path,
+            presentation.file_name,
+            LEGACY_PRESENTATIONS_DIR,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Presentation file not found on disk") from error
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Presentation file not found on disk")
 
@@ -295,7 +326,7 @@ def download_presentation(
     return FileResponse(
         path=str(file_path),
         media_type=presentation.content_type or "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        filename=download_filename,
+        filename=Path(download_filename).name,
     )
 
 
@@ -335,13 +366,28 @@ def remove_presentation(
     # Clean up local presentation file and extracted image directory
     if presentation.presentation_type == "local":
         if presentation.file_name:
-            file_path = PRESENTATIONS_DIR / presentation.file_name
+            file_path = resolve_media_path(
+                course.subject,
+                course.level,
+                course.id,
+                course.title,
+                presentation.file_path,
+                presentation.file_name,
+                LEGACY_PRESENTATIONS_DIR,
+            )
             if file_path.exists() and file_path.is_file():
                 file_path.unlink(missing_ok=True)
 
-        pres_folder = PRESENTATIONS_DIR / presentation.id
+        pres_folder = (
+            module_storage_dir(course.subject, course.level, course.id, course.title)
+            / "presentations"
+            / presentation.id
+        )
         if pres_folder.exists() and pres_folder.is_dir():
             shutil.rmtree(pres_folder, ignore_errors=True)
+        legacy_pres_folder = LEGACY_PRESENTATIONS_DIR / presentation.id
+        if legacy_pres_folder.exists() and legacy_pres_folder.is_dir():
+            shutil.rmtree(legacy_pres_folder, ignore_errors=True)
 
     session.delete(presentation)
     session.commit()
