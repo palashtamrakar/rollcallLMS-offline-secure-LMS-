@@ -1,5 +1,7 @@
+import ctypes
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -111,6 +113,17 @@ def test_configured_data_path_is_relative_and_confined(tmp_path: Path) -> None:
 
 def test_volume_roots_excludes_local_project_directory(tmp_path: Path) -> None:
     assert tmp_path.resolve() not in storage_bootstrap.volume_roots(tmp_path)
+
+
+def test_windows_drive_roots_include_fixed_volumes_for_usb_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    drive_types = {"D:\\": 2, "E:\\": 3, "F:\\": 4, "G:\\": 5}
+    kernel32 = SimpleNamespace(GetDriveTypeW=lambda root: drive_types.get(root, 0))
+    monkeypatch.setattr(storage_bootstrap.os, "name", "nt")
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel32), raising=False)
+
+    roots = storage_bootstrap._windows_drive_roots()
+
+    assert [str(root) for root in roots] == ["D:\\", "E:\\"]
 
 
 def test_wait_for_storage_retries_after_five_seconds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

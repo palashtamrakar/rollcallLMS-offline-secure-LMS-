@@ -55,7 +55,7 @@ def _windows_drive_roots() -> Iterable[Path]:
     roots = []
     for letter in string.ascii_uppercase:
         root = Path(f"{letter}:\\")
-        if ctypes.windll.kernel32.GetDriveTypeW(str(root)) == 2:
+        if ctypes.windll.kernel32.GetDriveTypeW(str(root)) in (2, 3):
             roots.append(root)
     return roots
 
