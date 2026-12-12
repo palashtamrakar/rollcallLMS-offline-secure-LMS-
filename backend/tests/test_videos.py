@@ -2,7 +2,7 @@ import io
 import json
 from pathlib import Path
 from fastapi.testclient import TestClient
-from backend.app.db import UPLOAD_DIR
+from backend.app.storage import module_storage_dir
 
 
 
@@ -144,7 +144,10 @@ def test_remove_video_and_disk_cleanup(teacher_client: TestClient):
     local_vid = upload_res.json()
     local_vid_id = local_vid["id"]
     file_name = local_vid["fileName"] or local_vid["file_name"]
-    saved_file_path = UPLOAD_DIR / file_name
+    stored_path = local_vid.get("filePath") or local_vid.get("file_path")
+    module_dir = module_storage_dir("General", "General", course_id, "Astronomy")
+    saved_file_path = module_dir / stored_path
+    assert saved_file_path.name == file_name
     assert saved_file_path.exists()
 
     del_local_res = teacher_client.delete(f"/courses/{course_id}/videos/{local_vid_id}")

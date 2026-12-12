@@ -7,9 +7,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, Upl
 from fastapi.responses import FileResponse
 from sqlmodel import Session
 
-from ..db import UPLOAD_DIR, get_session
+from ..db import LEGACY_UPLOAD_DIR, get_session
 from ..dependencies import require_teacher
 from ..models import Course, User, Video, generate_id
+from ..storage import ensure_module_directories, resolve_media_path
 from ..schemas import (
     VideoChunk,
     VideoCreateRequest,
@@ -63,7 +64,7 @@ def build_video_response(video: Video) -> VideoResponse:
         video_type=video.video_type or "youtube",
         youtube_id=video.youtube_id,
         file_name=video.file_name,
-        file_path=video.file_name if video.video_type == "local" else None,
+        file_path=(video.file_path or video.file_name) if video.video_type == "local" else None,
         content_type=video.content_type,
         file_size=video.file_size,
         url=stream_url,
@@ -145,7 +146,8 @@ async def upload_local_video(
     vid_id = generate_id("vid")
     ext = raw_ext if raw_ext in ALLOWED_VIDEO_EXTS else ".mp4"
     stored_filename = f"{vid_id}{ext}"
-    dest_path = UPLOAD_DIR / stored_filename
+    module_dir = ensure_module_directories(course.subject, course.level, course.id, course.title)
+    dest_path = module_dir / "videos" / stored_filename
 
     # Save to uploads directory
     file_size = 0
@@ -200,14 +202,19 @@ async def upload_local_video(
         video_type="local",
         youtube_id=None,
         file_name=stored_filename,
-        file_path=stored_filename,
+        file_path=f"videos/{stored_filename}",
         content_type=content_type,
         file_size=file_size,
         chunks_json=json.dumps(parsed_chunks),
     )
-    session.add(video)
-    session.commit()
-    session.refresh(video)
+    try:
+        session.add(video)
+        session.commit()
+        session.refresh(video)
+    except Exception:
+        session.rollback()
+        dest_path.unlink(missing_ok=True)
+        raise
     return build_video_response(video)
 
 
@@ -228,7 +235,21 @@ def stream_video(
             detail="This video is an external link (YouTube), not a local video file",
         )
 
-    file_path = UPLOAD_DIR / (video.file_name or "")
+    course = session.get(Course, video.course_id)
+    if not course:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found")
+    try:
+        file_path = resolve_media_path(
+            course.subject,
+            course.level,
+            course.id,
+            course.title,
+            video.file_path,
+            video.file_name,
+            LEGACY_UPLOAD_DIR,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file not found on disk") from error
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file not found on disk")
 
@@ -258,7 +279,15 @@ def remove_video(
 
     # Clean up local file from disk if local video
     if video.video_type == "local" and video.file_name:
-        file_path = UPLOAD_DIR / video.file_name
+        file_path = resolve_media_path(
+            course.subject,
+            course.level,
+            course.id,
+            course.title,
+            video.file_path,
+            video.file_name,
+            LEGACY_UPLOAD_DIR,
+        )
         if file_path.exists() and file_path.is_file():
             file_path.unlink(missing_ok=True)
 

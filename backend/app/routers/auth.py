@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session, select
 
 from ..db import get_session
@@ -29,6 +29,21 @@ def login(data: UserLoginRequest, session: Session = Depends(get_session)) -> Us
         session.commit()
         session.refresh(user)
 
+    return user
+
+
+@router.get("/personas", response_model=list[UserResponse])
+def list_personas(session: Session = Depends(get_session)) -> list[User]:
+    """List existing personas available for selection on this local installation."""
+    return session.exec(select(User).order_by(User.role, User.name, User.id)).all()
+
+
+@router.post("/personas/{user_id}/select", response_model=UserResponse)
+def select_persona(user_id: str, session: Session = Depends(get_session)) -> User:
+    """Select an existing persona without creating a user."""
+    user = session.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Persona not found")
     return user
 
 

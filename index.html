@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Roll Call — Learning Ledger</title>
+<title>Project Sparkl — Learning Ledger</title>
 <link rel="icon" type="image/png" href="/assets/favicon.png">
 <style>
 
@@ -208,7 +208,6 @@
   }
   .role-opt.selected{border-color:var(--gold-deep); background:rgba(201,154,62,0.12); color:var(--ink);}
   .role-opt .role-icon{display:block; font-family:var(--serif); font-size:20px; margin-bottom:4px;}
-
   /* ---------- Sparkline ---------- */
   .spark-wrap{display:flex; align-items:center; gap:10px;}
   .spark-num{font-family:var(--mono); font-size:12px; color:var(--ink-70); min-width:38px;}
@@ -389,7 +388,7 @@
 
 <script>
 /* =========================================================================
-   ROLL CALL — a two-persona learning ledger (teacher / student)
+   PROJECT SPARKL — a two-persona learning ledger (teacher / student)
    Backed by FastAPI REST API + SQLite
    ========================================================================= */
 
@@ -399,6 +398,8 @@ const API_BASE = (window.location.protocol === 'file:' || !window.location.origi
 
 let state = {
   identity: null,      // {id, name, role}
+  personas: [],
+  personaLoadError: null,
   db: { courses: [], results: [] },
   userNames: {},       // id -> name cache
   loading: true,
@@ -579,25 +580,22 @@ async function api(path, options = {}){
 
 
 async function loadAll(){
-  try{
-    const stored = localStorage.getItem('rollcall_identity');
-    state.identity = stored ? JSON.parse(stored) : null;
-    if(state.identity && state.identity.id){
-      state.userNames[state.identity.id] = state.identity.name;
-    }
-  }catch(e){ state.identity = null; }
+  state.identity = null;
 
   await refreshDb();
+  try{
+    state.personas = await api('/auth/personas');
+    state.personaLoadError = null;
+  }catch(err){
+    state.personaLoadError = err.message;
+    console.warn('Persona loading error:', err.message);
+  }
   state.loading = false;
   render();
 }
 
 async function saveIdentity(identity){
-  if(identity){
-    localStorage.setItem('rollcall_identity', JSON.stringify(identity));
-  } else {
-    localStorage.removeItem('rollcall_identity');
-  }
+  state.identity = identity;
 }
 
 async function refreshDb(){
@@ -674,10 +672,10 @@ function topbar(){
   return `
   <div class="topbar">
     <div class="brand" style="display:flex; align-items:center; gap:10px;">
-      <img src="/assets/favicon.png" alt="Roll Call" style="width:30px; height:30px; border-radius:6px; object-fit:contain;" />
+      <img src="/assets/favicon.png" alt="Project Sparkl" style="width:30px; height:30px; border-radius:6px; object-fit:contain;" />
       <div>
-        <span class="mark">Roll Call</span>
-        <span class="eyebrow" style="display:block;">Localhost LMS · 100% Offline Ready</span>
+        <span class="mark">Project Sparkl</span>
+        <span class="eyebrow" style="display:block;">Roll Call LMS · 100% Offline Ready</span>
       </div>
     </div>
     <div class="who">
@@ -689,60 +687,71 @@ function topbar(){
 }
 
 /* ================= LOGIN ================= */
-let selectedRole = 'student';
 function loginView(){
   return `
   <div class="login-wrap">
     <div class="login-card">
       <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
-        <img src="/assets/favicon.png" alt="Roll Call" style="width:48px; height:48px; object-fit:contain;" />
+        <img src="/assets/favicon.png" alt="Project Sparkl" style="width:48px; height:48px; object-fit:contain;" />
         <div>
           <div class="login-eyebrow" style="margin-bottom:2px;">Localhost LMS · Offline</div>
-          <div style="font-family:var(--serif); font-size:20px; font-weight:700;">Roll Call</div>
+          <div style="font-family:var(--serif); font-size:20px; font-weight:700;">Project Sparkl</div>
         </div>
       </div>
-      <h1 class="login-title">Sign in</h1>
-
-      <p class="login-sub">Welcome to Roll Call — a self-contained local LMS. Teachers upload local video files and build quizzes; students stream lectures and take auto-graded assessments with zero internet needed.</p>
-      <div class="role-picker">
-        <button class="role-opt ${selectedRole==='teacher'?'selected':''}" data-role="teacher"><span class="role-icon">✎</span>Teacher</button>
-        <button class="role-opt ${selectedRole==='student'?'selected':''}" data-role="student"><span class="role-icon">🎓</span>Student</button>
-      </div>
-      <div class="field">
-        <label for="name-input">Your name</label>
-        <input class="input" id="name-input" placeholder="e.g. Asha Rao" autocomplete="off">
-      </div>
-      <button class="btn btn-gold" id="login-btn" style="width:100%; padding:11px;">Enter the ledger</button>
+      <h1 class="login-title">Choose your persona</h1>
+      <p class="login-sub">Welcome to Project Sparkl. Choose how you want to enter.</p>
+      ${state.personaLoadError
+        ? `<p class="login-sub" role="alert">${escapeHtml(state.personaLoadError)}</p><button class="btn btn-ghost" id="retry-personas" style="width:100%; margin-bottom:12px;">Retry loading personas</button>`
+        : state.personas.length
+          ? `<div class="role-picker" aria-label="Choose a role">
+              <button class="role-opt" data-role="teacher" ${state.personas.some(persona=>persona.role==='teacher') ? '' : 'disabled'}>
+                <span class="role-icon">✎</span>Teacher
+              </button>
+              <button class="role-opt" data-role="student" ${state.personas.some(persona=>persona.role==='student') ? '' : 'disabled'}>
+                <span class="role-icon">🎓</span>Student
+              </button>
+            </div>`
+          : `<div class="empty-state">No saved personas are available.</div>`}
     </div>
   </div>`;
 }
 
 
 function bindLoginEvents(){
-  document.querySelectorAll('.role-opt').forEach(btn=>{
-    btn.onclick = ()=>{ selectedRole = btn.dataset.role; render(); document.getElementById('name-input').focus(); };
+  document.querySelectorAll('[data-role]').forEach(button=>{
+    button.onclick = async ()=>{
+      const persona = state.personas.find(option=>option.role===button.dataset.role);
+      if(!persona){
+        showToast(`No ${button.dataset.role} persona is available.`);
+        return;
+      }
+      document.querySelectorAll('[data-role]').forEach(option=>{ option.disabled = true; });
+      try {
+        const user = await api(`/auth/personas/${encodeURIComponent(persona.id)}/select`, { method: 'POST' });
+        state.identity = user;
+        state.userNames[user.id] = user.name;
+        await saveIdentity(user);
+        await refreshDb();
+        showToast(`Welcome, ${user.name}.`);
+        render();
+      } catch(err) {
+        document.querySelectorAll('[data-role]').forEach(option=>{ option.disabled = false; });
+        showToast(err.message);
+      }
+    };
   });
-  document.getElementById('login-btn').onclick = async ()=>{
-    const name = document.getElementById('name-input').value.trim();
-    if(!name){ showToast('Enter your name to continue.'); return; }
-    try {
-      const user = await api('/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ name, role: selectedRole })
-      });
-      state.identity = user;
-      state.userNames[user.id] = user.name;
-      await saveIdentity(user);
-      await refreshDb();
-      showToast(`Welcome, ${name}.`);
-      render();
-    } catch(err) {
-      showToast(err.message);
+  const retryButton = document.getElementById('retry-personas');
+  if(retryButton) retryButton.onclick = async ()=>{
+    retryButton.disabled = true;
+    try{
+      state.personas = await api('/auth/personas');
+      state.personaLoadError = null;
+    }catch(err){
+      state.personaLoadError = err.message;
+      console.warn('Persona loading error:', err.message);
     }
+    render();
   };
-  document.getElementById('name-input').addEventListener('keydown', e=>{
-    if(e.key==='Enter') document.getElementById('login-btn').click();
-  });
 }
 
 function bindGlobalEvents(){
@@ -774,8 +783,10 @@ function teacherCoursesTab(){
   const courses = state.db.courses;
   return `
     <div class="card">
-      <div class="subsection-title">New course</div>
-      <div class="field"><label>Title</label><input class="input" id="new-course-title" placeholder="e.g. Algebra I"></div>
+      <div class="subsection-title">New module</div>
+      <div class="field"><label>Subject *</label><input class="input" id="new-course-subject" placeholder="e.g. Mathematics"></div>
+      <div class="field"><label>Level *</label><input class="input" id="new-course-level" placeholder="e.g. Grade 8"></div>
+      <div class="field"><label>Module name *</label><input class="input" id="new-course-title" placeholder="e.g. Integers"></div>
       <div class="field"><label>Description</label><textarea class="textarea" id="new-course-desc" placeholder="What will students learn?"></textarea></div>
       <button class="btn btn-gold" id="create-course-btn">Add course</button>
     </div>
@@ -1233,6 +1244,7 @@ function courseManageCard(c){
     <summary>
       <div style="flex:1; margin-right:12px;">
         <div class="card-title" style="margin-bottom:2px;">${escapeHtml(c.title)}</div>
+        <div class="small-muted">${escapeHtml(c.subject||'General')} · ${escapeHtml(c.level||'General')}</div>
         <div class="small-muted">${escapeHtml(c.description||'')}</div>
         <div class="meta-row">
           <span>${videos.length} video${videos.length!==1?'s':''}</span>
@@ -1243,7 +1255,7 @@ function courseManageCard(c){
         </div>
       </div>
       <div style="display:flex; align-items:center; gap:8px;">
-        <button class="btn btn-ghost btn-sm" data-toggle-edit-course="${c.id}" title="Edit course name and description" type="button" style="padding:4px 10px; font-size:12px;">✏️ Edit</button>
+        <button class="btn btn-ghost btn-sm" data-toggle-edit-course="${c.id}" title="Edit subject, level, module, and description" type="button" style="padding:4px 10px; font-size:12px;">✏️ Edit</button>
         <span class="chevron">${open?'▲':'▼'}</span>
       </div>
     </summary>
@@ -1253,16 +1265,24 @@ function courseManageCard(c){
       <div style="background:rgba(255,255,255,0.5); border:1px solid var(--line); border-radius:var(--radius); padding:14px 16px; margin-bottom:18px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:${isEditing ? '12px' : '0'};">
           <div style="font-family:var(--mono); font-size:11px; letter-spacing:1.5px; text-transform:uppercase; color:var(--ink-70); font-weight:700; display:flex; align-items:center; gap:6px;">
-            📖 Course Details
+            📖 Module Details
           </div>
           <button class="btn ${isEditing ? 'btn-ghost' : 'btn-gold'} btn-sm" data-toggle-edit-course="${c.id}" type="button" style="padding:4px 12px; font-size:12px;">
-            ${isEditing ? '✕ Cancel' : '✏️ Edit Course Name'}
+            ${isEditing ? '✕ Cancel' : '✏️ Edit Module Details'}
           </button>
         </div>
         ${isEditing ? `
           <div style="margin-top:10px;">
             <div class="field">
-              <label for="edit-course-title-${c.id}">Course Name / Title *</label>
+              <label for="edit-course-subject-${c.id}">Subject *</label>
+              <input class="input" id="edit-course-subject-${c.id}" value="${escapeAttr(c.subject||'General')}" style="background:#fff;" placeholder="e.g. Mathematics">
+            </div>
+            <div class="field">
+              <label for="edit-course-level-${c.id}">Level *</label>
+              <input class="input" id="edit-course-level-${c.id}" value="${escapeAttr(c.level||'General')}" style="background:#fff;" placeholder="e.g. Grade 8">
+            </div>
+            <div class="field">
+              <label for="edit-course-title-${c.id}">Module name *</label>
               <input class="input" id="edit-course-title-${c.id}" value="${escapeAttr(c.title)}" style="background:#fff; font-weight:600;" placeholder="e.g. Algebra I">
             </div>
             <div class="field">
@@ -1277,6 +1297,7 @@ function courseManageCard(c){
         ` : `
           <div style="margin-top:8px;">
             <div style="font-family:var(--serif); font-size:17px; font-weight:700; color:var(--ink);">${escapeHtml(c.title)}</div>
+            <div style="color:var(--ink-70); font-size:12px; margin-top:2px;">${escapeHtml(c.subject||'General')} · ${escapeHtml(c.level||'General')}</div>
             <div style="color:var(--ink-70); font-size:13px; margin-top:2px; line-height:1.4;">${escapeHtml(c.description || 'No description provided.')}</div>
           </div>
         `}
@@ -1673,6 +1694,7 @@ function studentBrowseTab(){
       <div class="card-head">
         <div>
           <div class="card-title">${escapeHtml(c.title)}</div>
+          <div class="small-muted">${escapeHtml(c.subject||'General')} · ${escapeHtml(c.level||'General')}</div>
           <p class="card-desc">${escapeHtml(c.description||'')}</p>
           <div class="meta-row">
             <span>${videos.length} video${videos.length!==1?'s':''}</span>
@@ -1707,6 +1729,7 @@ function studentMyCoursesTab(){
       <summary>
         <div>
           <div class="card-title" style="margin-bottom:2px;">${escapeHtml(c.title)}</div>
+          <div class="small-muted">${escapeHtml(c.subject||'General')} · ${escapeHtml(c.level||'General')}</div>
           <div class="small-muted">${presentations.length} presentation${presentations.length!==1?'s':''} · ${videos.length} video${videos.length!==1?'s':''} · ${quizzes.length} quiz${quizzes.length!==1?'zes':''}</div>
         </div>
         <span class="chevron">${open?'▲':'▼'}</span>
@@ -1832,13 +1855,15 @@ function bindTeacherEvents(){
 
   const createBtn = document.getElementById('create-course-btn');
   if(createBtn) createBtn.onclick = async ()=>{
+    const subject = document.getElementById('new-course-subject').value.trim();
+    const level = document.getElementById('new-course-level').value.trim();
     const title = document.getElementById('new-course-title').value.trim();
     const desc = document.getElementById('new-course-desc').value.trim();
-    if(!title){ showToast('Give the course a title first.'); return; }
+    if(!subject || !level || !title){ showToast('Enter a subject, level, and module name.'); return; }
     try {
       await api('/courses', {
         method: 'POST',
-        body: JSON.stringify({ title, description: desc })
+        body: JSON.stringify({ subject, level, title, description: desc })
       });
       await refreshDb();
       showToast('Course added.');
@@ -2391,18 +2416,22 @@ function bindTeacherEvents(){
       e.preventDefault();
       e.stopPropagation();
       const cid = btn.dataset.saveCourse;
+      const subjectInput = document.getElementById(`edit-course-subject-${cid}`);
+      const levelInput = document.getElementById(`edit-course-level-${cid}`);
       const titleInput = document.getElementById(`edit-course-title-${cid}`);
       const descInput = document.getElementById(`edit-course-desc-${cid}`);
+      const subject = subjectInput ? subjectInput.value.trim() : '';
+      const level = levelInput ? levelInput.value.trim() : '';
       const title = titleInput ? titleInput.value.trim() : '';
       const description = descInput ? descInput.value.trim() : '';
-      if(!title){
-        showToast('Give the course a title.');
+      if(!subject || !level || !title){
+        showToast('Enter a subject, level, and module name.');
         return;
       }
       try {
         await api(`/courses/${cid}`, {
           method: 'PUT',
-          body: JSON.stringify({ title, description })
+          body: JSON.stringify({ subject, level, title, description })
         });
         if(state.editingCourses){
           delete state.editingCourses[cid];

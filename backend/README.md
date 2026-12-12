@@ -8,8 +8,8 @@ A production-ready Python REST API backing the **Roll Call** two-persona Learnin
 - **PowerPoint & Slide Deck Integration**: Teachers can upload PowerPoint presentations (`.pptx`, `.ppt`) which are automatically parsed for slide content, bullet points, speaker notes, diagrams, tables, and images. Also supports online presentation decks (Google Slides, OneDrive / PowerPoint Online, Canva).
 - **Interactive PPT Slide Viewer**: Slide-by-slide navigation, slide stepper chips, fullscreen presentation mode, collapsible speaker notes drawer, and direct PPTX download.
 - **YouTube & Online Video Support**: Teachers can also optionally link YouTube videos when internet is available.
-- **Two-Persona Identity System**: Support for Teachers and Students with automatic persistence and role protection.
-- **Course & Content Management**: Full CRUD for courses, video integration, PPT presentations, and multi-question quiz builder.
+- **Two-Persona Identity System**: Support for Teachers and Students with server-backed persona records and role protection.
+- **Course & Content Management**: Subject → level → module organization, video and PPT management, and a multi-question quiz builder.
 - **Roster & Enrollment Workflow**: Students request to join; teachers approve, decline, or remove students.
 - **Server-Side Grading & Security**: Client-submitted answers are graded server-side against stored answer keys. Answer keys are concealed from student queries.
 - **Attempt History & Trend Sparklines**: Multi-attempt persistence per student with average and last attempt metrics.
@@ -21,19 +21,19 @@ A production-ready Python REST API backing the **Roll Call** two-persona Learnin
 
 ### Data location
 
-The launchers store the SQLite database and uploaded files in `pendriveData/`. On first
-migration, run `python3 backend/storage_bootstrap.py --initialize-simulation` from the
-project root to copy the current `roll_call.db` and `uploads/` into that folder. The
-migration verifies the database table counts and uploaded-file hashes before the app uses
-the new location. The existing source files are left in place until the copy is verified.
+`path.md` fixes the data directory as `pendriveData` relative to the root of the mounted
+USB drive. Copy the complete `pendriveData` folder to the pendrive root; it must contain
+the storage marker, SQLite database, and required storage folders. The launcher checks
+mounted-drive roots for that exact directory and retries every five seconds if it is not
+found. It refuses to start if there are zero or multiple matches and never falls back to
+local application storage. New module media is stored at
+`pendriveData/subjects/<subject>/levels/<level>/modules/<module-name>-<module-id>/`, with
+separate `videos/` and `presentations/` subfolders. The web server binds to localhost only.
 
-The launchers check for `pendriveData/` immediately and retry every five seconds if it is
-not found. To move the data to a USB later, move the entire `pendriveData` folder to the
-root of the USB drive. Start with `start.command` or `start.sh` on macOS, or `start.bat` on
-Windows. The launcher checks only mounted-drive roots for the marker file and refuses to
-start if there are zero or multiple matches. The web server binds to localhost only.
-The drive is not encrypted, so its contents remain accessible to the host while mounted;
-stop the LMS cleanly before removing the drive.
+Start with `start.command` or `start.sh` on macOS, or `start.bat` on Windows. Persona
+selection stays in memory in the browser; records, course CRUD, and uploaded files are
+stored on the pendrive. The drive is not encrypted, so its contents remain accessible to
+the host while mounted; stop the LMS cleanly before removing the drive.
 
 ### 1. Activate Environment & Install Dependencies
 ```bash
@@ -69,6 +69,8 @@ Run the complete test suite with `pytest`:
 | Method | Path | Description | Access |
 |---|---|---|---|
 | `POST` | `/auth/login` | Login or create user by name + role | Public |
+| `GET` | `/auth/personas` | List existing teacher and student personas for selection | Public |
+| `POST` | `/auth/personas/{id}/select` | Select an existing persona without creating a user | Public |
 | `GET` | `/auth/me` | Get current user profile | Auth (`X-User-Id`) |
 | `GET` | `/courses` | List all courses (redacts correct_index for students) | Public / Auth |
 | `GET` | `/courses/{id}` | Full course detail with videos, presentations, and quizzes | Public / Auth |

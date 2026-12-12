@@ -1,5 +1,6 @@
 import os
 import tempfile
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,7 +11,12 @@ from sqlmodel.pool import StaticPool
 
 _test_data_dir = tempfile.TemporaryDirectory(prefix="rollcall-test-data-")
 os.environ["PENDRIVE_DATA_DIR"] = _test_data_dir.name
+os.environ["ROLLCALL_TEST_STORAGE"] = "1"
 os.environ.pop("DATABASE_URL", None)
+
+from backend.storage_bootstrap import MARKER_CONTENT, MARKER_NAME
+
+Path(_test_data_dir.name, MARKER_NAME).write_text(MARKER_CONTENT, encoding="utf-8")
 
 from backend.app.db import get_session
 from backend.app.main import app

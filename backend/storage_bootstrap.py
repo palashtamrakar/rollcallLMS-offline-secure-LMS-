@@ -1,4 +1,3 @@
-import argparse
 import hashlib
 import os
 import shutil
@@ -13,11 +12,38 @@ from typing import Iterable
 
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR_NAME = "pendriveData"
+PATH_CONFIG = PROJECT_DIR / "path.md"
 MARKER_NAME = ".rollcall-storage"
 MARKER_CONTENT = "rollcall-storage-v1\n"
 DATABASE_NAME = "roll_call.db"
 POLL_INTERVAL_SECONDS = 5
+
+
+def configured_data_path(path_file: Path = PATH_CONFIG) -> str:
+    try:
+        lines = path_file.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise RuntimeError(f"Pendrive path configuration is missing: {path_file}") from error
+
+    for line in lines:
+        key, separator, value = line.partition("=")
+        if separator and key.strip() == "PENDRIVE_DATA_PATH":
+            value = value.strip().strip("`").replace("\\", "/")
+            relative_path = Path(value)
+            if (
+                not value
+                or relative_path.is_absolute()
+                or not relative_path.parts
+                or ":" in relative_path.parts[0]
+                or ".." in relative_path.parts
+            ):
+                raise RuntimeError("PENDRIVE_DATA_PATH must be a safe path relative to the pendrive root")
+            return relative_path.as_posix()
+
+    raise RuntimeError(f"PENDRIVE_DATA_PATH is not configured in {path_file}")
+
+
+DATA_DIR_NAME = configured_data_path()
 
 
 def _windows_drive_roots() -> Iterable[Path]:
@@ -29,13 +55,13 @@ def _windows_drive_roots() -> Iterable[Path]:
     roots = []
     for letter in string.ascii_uppercase:
         root = Path(f"{letter}:\\")
-        if ctypes.windll.kernel32.GetDriveTypeW(str(root)) != 1:
+        if ctypes.windll.kernel32.GetDriveTypeW(str(root)) == 2:
             roots.append(root)
     return roots
 
 
 def volume_roots(project_dir: Path) -> list[Path]:
-    roots = [project_dir]
+    roots = []
     if os.name == "nt":
         roots.extend(_windows_drive_roots())
     else:
@@ -81,6 +107,8 @@ def find_data_dirs(project_dir: Path = PROJECT_DIR) -> list[Path]:
         try:
             resolved = data_dir.resolve(strict=True)
         except OSError:
+            continue
+        if not resolved.is_relative_to(root):
             continue
         if resolved not in seen:
             seen.add(resolved)
@@ -148,21 +176,32 @@ def _copy_database(source: Path, destination: Path) -> None:
         source_connection.close()
 
 
-def migrate_existing_data(project_dir: Path = PROJECT_DIR) -> Path:
-    source_database = project_dir / DATABASE_NAME
-    source_uploads = project_dir / "uploads"
-    backend_database = project_dir / "backend" / DATABASE_NAME
-    destination = project_dir / DATA_DIR_NAME
-    staging = project_dir / f".{DATA_DIR_NAME}-migration"
+def migrate_existing_data(source_dir: Path, volume_root: Path) -> Path:
+    try:
+        volume_root = volume_root.resolve(strict=True)
+    except OSError as error:
+        raise RuntimeError(f"Pendrive volume is not mounted: {volume_root}") from error
+    if volume_root not in volume_roots(source_dir):
+        raise RuntimeError(f"Migration destination must be a mounted pendrive volume: {volume_root}")
+
+    source_database = source_dir / DATABASE_NAME
+    source_uploads = source_dir / "uploads"
+    backend_database = source_dir / "backend" / DATABASE_NAME
+    destination = volume_root / DATA_DIR_NAME
+    staging = volume_root / f".{DATA_DIR_NAME}-migration"
 
     if not source_database.is_file():
         raise RuntimeError(f"Current database not found: {source_database}")
     if destination.exists():
+        if destination.is_symlink():
+            raise RuntimeError(f"Target cannot be a symbolic link: {destination}")
         if (destination / DATABASE_NAME).exists():
             raise RuntimeError(f"Target already has a database: {destination / DATABASE_NAME}")
         unexpected_items = [path for path in destination.iterdir() if path.name != MARKER_NAME]
         if unexpected_items:
             raise RuntimeError(f"Target is not empty: {destination}")
+    if staging.is_symlink():
+        raise RuntimeError(f"Migration staging path cannot be a symbolic link: {staging}")
     if staging.exists():
         raise RuntimeError(f"Previous migration staging folder exists: {staging}")
 
@@ -206,14 +245,6 @@ def migrate_existing_data(project_dir: Path = PROJECT_DIR) -> Path:
     return destination
 
 
-def initialize_simulation(project_dir: Path = PROJECT_DIR) -> Path:
-    destination = project_dir / DATA_DIR_NAME
-    if destination.exists() and has_valid_marker(destination):
-        check_data_dir(destination)
-        return destination
-    return migrate_existing_data(project_dir)
-
-
 def wait_for_storage(project_dir: Path = PROJECT_DIR) -> Path:
     while True:
         matches = find_data_dirs(project_dir)
@@ -242,9 +273,6 @@ def wait_for_storage(project_dir: Path = PROJECT_DIR) -> Path:
 def run_app(data_dir: Path, project_dir: Path = PROJECT_DIR) -> int:
     environment = os.environ.copy()
     environment["PENDRIVE_DATA_DIR"] = str(data_dir)
-    environment["UPLOAD_DIR"] = str(data_dir / "uploads" / "videos")
-    environment["PRESENTATIONS_DIR"] = str(data_dir / "uploads" / "presentations")
-    environment.pop("DATABASE_URL", None)
     process = subprocess.Popen(
         [
             sys.executable,
@@ -266,19 +294,6 @@ def run_app(data_dir: Path, project_dir: Path = PROJECT_DIR) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Locate and launch Roll Call using pendriveData.")
-    parser.add_argument(
-        "--initialize-simulation",
-        action="store_true",
-        help="Copy the current database and uploads into the local pendriveData simulation folder.",
-    )
-    args = parser.parse_args()
-
-    if args.initialize_simulation:
-        data_dir = initialize_simulation()
-        print(f"Initialized storage at: {data_dir}", flush=True)
-        return 0
-
     try:
         return run_app(wait_for_storage())
     except KeyboardInterrupt:

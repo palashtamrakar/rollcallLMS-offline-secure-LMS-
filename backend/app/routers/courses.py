@@ -4,9 +4,16 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlmodel import Session, select
 
-from ..db import PRESENTATIONS_DIR, UPLOAD_DIR, get_session
+from ..db import LEGACY_PRESENTATIONS_DIR, LEGACY_UPLOAD_DIR, get_session
 from ..dependencies import get_current_user_optional, require_teacher
 from ..models import Course, Quiz, User, generate_id
+from ..storage import (
+    ensure_module_directories,
+    module_storage_dir,
+    relocate_module_directory,
+    resolve_media_path,
+    rollback_module_directory_move,
+)
 from ..schemas import (
     CourseCreateRequest,
     CourseDetailResponse,
@@ -53,6 +60,8 @@ def build_course_summary(course: Course, is_teacher: bool) -> CourseSummaryRespo
     return CourseSummaryResponse(
         id=course.id,
         title=course.title,
+        subject=course.subject,
+        level=course.level,
         description=course.description,
         teacher_id=course.teacher_id,
         video_count=len(course.videos),
@@ -78,6 +87,8 @@ def build_course_detail(course: Course, is_teacher: bool) -> CourseDetailRespons
     return CourseDetailResponse(
         id=course.id,
         title=course.title,
+        subject=course.subject,
+        level=course.level,
         description=course.description,
         teacher_id=course.teacher_id,
         video_count=len(course.videos),
@@ -135,13 +146,21 @@ def create_course(
     """Create a new course (Teacher only)."""
     course = Course(
         id=generate_id("course"),
+        subject=data.subject,
+        level=data.level,
         title=data.title,
         description=data.description,
         teacher_id=current_user.id,
     )
-    session.add(course)
-    session.commit()
-    session.refresh(course)
+    module_dir = ensure_module_directories(course.subject, course.level, course.id, course.title)
+    try:
+        session.add(course)
+        session.commit()
+        session.refresh(course)
+    except Exception:
+        session.rollback()
+        shutil.rmtree(module_dir, ignore_errors=True)
+        raise
     return build_course_summary(course, is_teacher=True)
 
 
@@ -160,14 +179,39 @@ def update_course(
     if not course:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found")
 
-    if data.title is not None:
-        course.title = data.title
-    if data.description is not None:
-        course.description = data.description
+    new_subject = data.subject or course.subject
+    new_level = data.level or course.level
+    new_title = data.title or course.title
+    try:
+        move = relocate_module_directory(
+            course.id,
+            course.subject,
+            course.level,
+            course.title,
+            new_subject,
+            new_level,
+            new_title,
+        )
+    except FileExistsError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
-    session.add(course)
-    session.commit()
-    session.refresh(course)
+    try:
+        if data.subject is not None:
+            course.subject = data.subject
+        if data.level is not None:
+            course.level = data.level
+        if data.title is not None:
+            course.title = data.title
+        if data.description is not None:
+            course.description = data.description
+
+        session.add(course)
+        session.commit()
+        session.refresh(course)
+    except Exception:
+        session.rollback()
+        rollback_module_directory_move(move)
+        raise
     return build_course_summary(course, is_teacher=True)
 
 
@@ -182,19 +226,41 @@ def delete_course(
     if not course:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found")
 
-    # Clean up local video files from disk
+    module_dir = module_storage_dir(course.subject, course.level, course.id, course.title)
     for v in course.videos:
         if v.video_type == "local" and v.file_name:
-            (UPLOAD_DIR / v.file_name).unlink(missing_ok=True)
+            file_path = resolve_media_path(
+                course.subject,
+                course.level,
+                course.id,
+                course.title,
+                v.file_path,
+                v.file_name,
+                LEGACY_UPLOAD_DIR,
+            )
+            file_path.unlink(missing_ok=True)
 
-    # Clean up local presentation files and extracted images from disk
     for p in (course.presentations or []):
         if p.presentation_type == "local":
             if p.file_name:
-                (PRESENTATIONS_DIR / p.file_name).unlink(missing_ok=True)
-            pres_folder = PRESENTATIONS_DIR / p.id
+                file_path = resolve_media_path(
+                    course.subject,
+                    course.level,
+                    course.id,
+                    course.title,
+                    p.file_path,
+                    p.file_name,
+                    LEGACY_PRESENTATIONS_DIR,
+                )
+                file_path.unlink(missing_ok=True)
+            pres_folder = module_dir / "presentations" / p.id
             if pres_folder.exists() and pres_folder.is_dir():
                 shutil.rmtree(pres_folder, ignore_errors=True)
+            legacy_pres_folder = LEGACY_PRESENTATIONS_DIR / p.id
+            if legacy_pres_folder.exists() and legacy_pres_folder.is_dir():
+                shutil.rmtree(legacy_pres_folder, ignore_errors=True)
+
+    shutil.rmtree(module_dir, ignore_errors=True)
 
     session.delete(course)
     session.commit()
